@@ -15,7 +15,7 @@ setopt extendedglob null_glob
 # ---------- Retention windows (days) ----------
 DAYS_DERIVED_DATA=3
 DAYS_BREW_CACHE=0
-DAYS_USER_CACHES=7
+DAYS_USER_CACHES=2
 DAYS_TMP_FOLDERS=3
 DAYS_SIMULATOR_DATA=10
 DAYS_TRASH=3
@@ -117,10 +117,10 @@ update_brew() {
   "$BREW_BIN" update || log_e "brew update failed."
   "$BREW_BIN" upgrade || log_e "brew upgrade failed."
   "$BREW_BIN" autoremove || true
-  "$BREW_BIN" cleanup --prune=all -s || true
+  "$BREW_BIN" cleanup --prune="$DAYS_USER_CACHES" || true
   if [[ "$DAYS_BREW_CACHE" -eq 0 ]]; then
     local cache="$("$BREW_BIN" --cache 2>/dev/null || echo "")"
-    if [[ -n "$cache" && -e "$cache" ]]; then
+    if [[ -n "$cache" && -e "$cache" && ${cache:A} != "${HOME:A}/Library/Caches" && ${cache:A} != "${HOME:A}/Library/Caches/"* ]]; then
       log_i "Wiping Homebrew cache: $cache"
       rm_safely "$cache"/*
     fi
@@ -153,8 +153,7 @@ cleanup_device_support() {
 cleanup_xcode_deep() {
   [[ "$PRUNE_XCODE_DEEP" = "1" ]] || return
   # SwiftPM caches
-  for p in "$HOME/Library/Caches/org.swift.swiftpm" \
-           "$HOME/Library/org.swift.swiftpm" \
+  for p in "$HOME/Library/org.swift.swiftpm" \
            "$HOME/.swiftpm/cache" \
            "$HOME/Library/Developer/Xcode/Previews"; do
     [[ -d "$p" ]] || continue
@@ -215,23 +214,6 @@ cleanup_vscode() {
 # ---------- JetBrains / IntelliJ family ----------
 cleanup_jetbrains() {
   [[ "$PRUNE_IDE_JETBRAINS" = "1" ]] || return
-  # Wildcards for caches across IDEs and versions
-  local JB_CACHE=(
-    "$HOME/Library/Caches/JetBrains"/*/caches
-    "$HOME/Library/Caches"/*Idea*/caches
-    "$HOME/Library/Caches"/*WebStorm*/caches
-    "$HOME/Library/Caches"/*PyCharm*/caches
-    "$HOME/Library/Caches"/*CLion*/caches
-    "$HOME/Library/Caches"/*GoLand*/caches
-    "$HOME/Library/Caches"/*Rider*/caches
-    "$HOME/Library/Caches/AndroidStudio"*/caches
-  )
-  for p in "${JB_CACHE[@]}"; do
-    [[ -d "$p" ]] || continue
-    log_i "Cleaning JetBrains caches: $p"
-    find_and_remove "$p" "$DAYS_JB_CACHES" -mindepth 1
-  done
-
   # Indexes and system folders
   local JB_SYSTEM=(
     "$HOME/Library/Application Support/JetBrains"/*/index
@@ -262,22 +244,47 @@ clean_temp_folders() {
   sudo find /var/folders -mindepth 1 -type d -mtime +$DAYS_TMP_FOLDERS -empty -print -exec rmdir {} \; 2>/dev/null || true
 }
 
-clean_user_caches() {
-  log_i "Pruning user caches (> ${DAYS_USER_CACHES}d)..."
-  local C="$HOME/Library/Caches"
-  if [[ -d "$C" ]]; then
-    if [[ "$DRY_RUN" = "1" ]]; then
-      find "$C" -mindepth 1 -maxdepth 1 -type d \
-        ! -name 'com.apple.*' ! -name 'mds' ! -name 'com.apple.Spotlight' \
-        -mtime "+$DAYS_USER_CACHES" -print | while read -r item; do
-        echo "DRY-RUN: rm -rf \"$item\""
-      done
-    else
-      find "$C" -mindepth 1 -maxdepth 1 -type d \
-        ! -name 'com.apple.*' ! -name 'mds' ! -name 'com.apple.Spotlight' \
-        -mtime "+$DAYS_USER_CACHES" -print -delete 2>/dev/null || true
-    fi
+prune_user_cache_files() (
+  local dir="$HOME/Library/Caches"
+  local cutoff before after remaining
+  [[ -d "$dir" ]] || return 0
+  if [[ ${dir:A} != "${HOME:A}/Library/Caches" ]]; then
+    log_w "Skipping redirected user cache directory: $dir"
+    return 0
   fi
+
+  cutoff=$(mktemp) || { log_w "Could not create cache cutoff marker."; return 0; }
+  trap 'rm -f -- "$cutoff"' EXIT
+  if ! TZ=UTC touch -t "$(date -u -v-${DAYS_USER_CACHES}d +%Y%m%d%H%M.%S)" "$cutoff"; then
+    log_w "Could not set cache cutoff."
+    return 0
+  fi
+
+  before=$(du -sk "$dir" | cut -f1) || before=unknown
+  log_i "User caches before cleanup: $before KiB ($dir)"
+  if [[ "$DRY_RUN" = "1" ]]; then
+    if ! remaining=$(find -x "$dir" -type f ! -newer "$cutoff" -print0 | tr -cd '\000' | wc -c); then
+      log_w "Could not finish scanning user caches."
+      return 0
+    fi
+    log_i "DRY-RUN: would remove ${remaining//[[:space:]]/} user cache files older than ${DAYS_USER_CACHES} days."
+    return 0
+  fi
+
+  if ! find -x "$dir" -type f ! -newer "$cutoff" -delete; then
+    log_w "Some user cache files could not be removed."
+  fi
+  after=$(du -sk "$dir" | cut -f1) || after=unknown
+  log_i "User caches after cleanup: $after KiB ($dir)"
+  if remaining=$(find -x "$dir" -type f ! -newer "$cutoff" -print0 | tr -cd '\000' | wc -c); then
+    log_i "User cache files older than ${DAYS_USER_CACHES} days remaining: ${remaining//[[:space:]]/}"
+  else
+    log_w "Could not verify remaining user cache files."
+  fi
+  return 0
+)
+
+clean_user_caches() {
   # Common app caches
   local APP_CACHE=(
     "$HOME/Library/Application Support/Slack/Service Worker/CacheStorage"
@@ -308,7 +315,7 @@ cleanup_large_disposable_data() {
   # These directories contain rebuildable/downloadable cache data only. Keep
   # the roots themselves so applications can immediately recreate contents.
   local cache_dir
-  for cache_dir in "$HOME/Library/Caches" "$HOME/.cache"; do
+  for cache_dir in "$HOME/.cache"; do
     [[ -d "$cache_dir" ]] || continue
     log_i "Clearing disposable cache contents: $cache_dir"
     clear_directory_contents "$cache_dir"
@@ -319,37 +326,6 @@ cleanup_large_disposable_data() {
 }
 
 # ---------- Extra safe caches ----------
-clean_quicklook_cache() {
-  # Quick Look thumbnail cache rebuilds automatically
-  local QL1="$HOME/Library/Caches/com.apple.QuickLook.thumbnailcache"
-  local QL2="$HOME/Library/Caches/com.apple.QuickLookUIService"
-  for p in "$QL1" "$QL2"; do
-    [[ -d "$p" ]] || continue
-    log_i "Cleaning QuickLook cache: $p"
-    rm_safely "$p"/**/*
-  done
-}
-
-clean_iconservices_cache() {
-  # IconServices cache is safe to purge; icons will be regenerated
-  local IS1="$HOME/Library/Caches/com.apple.iconservices.store"
-  local IS2="$HOME/Library/Caches/com.apple.iconservices"
-  for p in "$IS1" "$IS2"; do
-    [[ -e "$p" ]] || continue
-    log_i "Cleaning IconServices cache: $p"
-    rm_safely "$p"/**/*
-  done
-}
-
-clean_nsurlsessiond_cache() {
-  # NSURLSession daemon cache (download tasks). Safe to clear old entries
-  local NSURLC="$HOME/Library/Caches/com.apple.nsurlsessiond"
-  if [[ -d "$NSURLC" ]]; then
-    log_i "Cleaning NSURLSessiond cache: $NSURLC"
-    rm_safely "$NSURLC"/**/*
-  fi
-}
-
 clean_simulator_logs_cache() {
   # CoreSimulator logs and cache can grow quite large
   local CSL="$HOME/Library/Logs/CoreSimulator"
@@ -363,17 +339,6 @@ clean_simulator_logs_cache() {
 
 # ---------- Browsers ----------
 clean_safari_webkit() {
-  local SAFARI_CACHES=(
-    "$HOME/Library/Caches/com.apple.Safari"
-    "$HOME/Library/Caches/com.apple.WebKit.Networking"
-    "$HOME/Library/Caches/com.apple.WebKit.GPU"
-    "$HOME/Library/Caches/com.apple.WebKit.WebContent"
-  )
-  for p in "${SAFARI_CACHES[@]}"; do
-    [[ -d "$p" ]] || continue
-    log_i "Cleaning Safari/WebKit cache: $p"
-    rm_safely "$p"/**/*
-  done
   if [[ "$PRUNE_SAFARI_HISTORY" = "1" ]]; then
     local hist="$HOME/Library/Safari/History.db"
     if [[ -f "$hist" ]]; then
@@ -476,7 +441,6 @@ clean_old_cache_log_and_temp_files() {
   local age_minutes=$((DAYS_GENERAL_CLEANUP * 24 * 60))
   local user_directories=(
     "$HOME/.cache"
-    "$HOME/Library/Caches"
     "$HOME/Library/Logs"
   )
   local system_directories=(
@@ -554,9 +518,6 @@ main() {
   clean_temp_folders
   clean_user_caches
   cleanup_large_disposable_data
-  clean_quicklook_cache
-  clean_iconservices_cache
-  clean_nsurlsessiond_cache
   clean_simulator_logs_cache
   cleanup_vscode
   cleanup_jetbrains
@@ -565,6 +526,7 @@ main() {
   optional_dev_caches
   optional_docker
   clean_old_cache_log_and_temp_files
+  prune_user_cache_files
 
   log_i "Maintenance tasks completed."
 }
