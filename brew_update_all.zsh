@@ -115,7 +115,7 @@ update_brew() {
   log_i "Updating Homebrew..."
   if [[ -z "$BREW_BIN" ]]; then log_w "Homebrew not found. Skipping."; return; fi
   "$BREW_BIN" update || log_e "brew update failed."
-  "$BREW_BIN" upgrade || log_e "brew upgrade failed."
+  HOMEBREW_NO_ASK=1 "$BREW_BIN" upgrade || log_e "brew upgrade failed."
   "$BREW_BIN" autoremove || true
   "$BREW_BIN" cleanup --prune="$DAYS_USER_CACHES" || true
   if [[ "$DAYS_BREW_CACHE" -eq 0 ]]; then
