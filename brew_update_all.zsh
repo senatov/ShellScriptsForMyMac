@@ -114,8 +114,26 @@ prompt_sudo() {
 update_brew() {
   log_i "Updating Homebrew..."
   if [[ -z "$BREW_BIN" ]]; then log_w "Homebrew not found. Skipping."; return; fi
-  "$BREW_BIN" update || log_e "brew update failed."
-  HOMEBREW_NO_ASK=1 "$BREW_BIN" upgrade || log_e "brew upgrade failed."
+  if [[ "$DRY_RUN" = "1" ]]; then
+    log_i "DRY-RUN: Homebrew update, upgrade and cleanup skipped."
+    return 0
+  fi
+
+  local brew_repository
+  brew_repository="$("$BREW_BIN" --repository)" || return 1
+  if [[ -e "$brew_repository/.git/index.lock" ]]; then
+    log_e "Homebrew repository is locked at $brew_repository/.git/index.lock."
+    return 1
+  fi
+
+  if ! "$BREW_BIN" update; then
+    log_e "brew update failed. Stopping maintenance."
+    return 1
+  fi
+  if ! HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ASK=1 "$BREW_BIN" upgrade; then
+    log_e "brew upgrade failed. Stopping maintenance."
+    return 1
+  fi
   "$BREW_BIN" autoremove || true
   "$BREW_BIN" cleanup --prune="$DAYS_USER_CACHES" || true
   if [[ "$DAYS_BREW_CACHE" -eq 0 ]]; then
