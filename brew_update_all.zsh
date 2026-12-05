@@ -51,7 +51,7 @@ export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:$PAT
 
 # ---------- Logging ----------
 ts() { date "+%Y-%m-%d %H:%M:%S"; }
-log_i() { [[ "$VERBOSE" = "1" ]] && echo "[INFO  $(ts)] $*"; }
+log_i() { if [[ "$VERBOSE" = "1" ]]; then echo "[INFO  $(ts)] $*"; fi; }
 log_w() { echo "[WARN  $(ts)] $*" >&2; }
 log_e() { echo "[ERROR $(ts)] $*" >&2; }
 
@@ -100,7 +100,7 @@ find_and_remove() {
 }
 
 sudo_keepalive() {
-  [[ "$KEEP_SUDO" = "1" ]] || return
+  [[ "$KEEP_SUDO" = "1" ]] || return 0
   while true; do sudo -n true 2>/dev/null || true; sleep 60; done & SUDO_PID=$!
   trap '[[ -n "${SUDO_PID:-}" ]] && kill $SUDO_PID 2>/dev/null || true' EXIT
 }
@@ -155,7 +155,7 @@ cleanup_derived_data() {
 
 cleanup_xcode_archives() {
   local dir="$HOME/Library/Developer/Xcode/Archives"
-  [[ -d "$dir" ]] || return
+  [[ -d "$dir" ]] || return 0
   log_i "Pruning Xcode Archives (> ${DAYS_XCODE_ARCHIVES}d): $dir"
   find_and_remove "$dir" "$DAYS_XCODE_ARCHIVES" -mindepth 1 -maxdepth 1 -type d
 }
@@ -169,7 +169,7 @@ cleanup_device_support() {
 }
 
 cleanup_xcode_deep() {
-  [[ "$PRUNE_XCODE_DEEP" = "1" ]] || return
+  [[ "$PRUNE_XCODE_DEEP" = "1" ]] || return 0
   # SwiftPM caches
   for p in "$HOME/Library/org.swift.swiftpm" \
            "$HOME/.swiftpm/cache" \
@@ -220,9 +220,9 @@ cleanup_simulators() {
 
 # ---------- VS Code ----------
 cleanup_vscode() {
-  [[ "$PRUNE_VSCODE" = "1" ]] || return
+  [[ "$PRUNE_VSCODE" = "1" ]] || return 0
   local base="$HOME/Library/Application Support/Code"
-  [[ -d "$base" ]] || return
+  [[ -d "$base" ]] || return 0
   log_i "Cleaning VS Code caches/workspaces..."
   rm_safely "$base/Cache"/**/*
   rm_safely "$base/CachedData"/**/*
@@ -231,7 +231,7 @@ cleanup_vscode() {
 
 # ---------- JetBrains / IntelliJ family ----------
 cleanup_jetbrains() {
-  [[ "$PRUNE_IDE_JETBRAINS" = "1" ]] || return
+  [[ "$PRUNE_IDE_JETBRAINS" = "1" ]] || return 0
   # Indexes and system folders
   local JB_SYSTEM=(
     "$HOME/Library/Application Support/JetBrains"/*/index
@@ -317,7 +317,7 @@ clean_user_caches() {
 
 # ---------- Large disposable user data ----------
 cleanup_large_disposable_data() {
-  [[ "$PRUNE_LARGE_DISPOSABLE_DATA" = "1" ]] || return
+  [[ "$PRUNE_LARGE_DISPOSABLE_DATA" = "1" ]] || return 0
 
   log_i "Removing downloaded iPhone/iPad restore images (*.ipsw)..."
   local firmware_dir
@@ -419,7 +419,7 @@ clean_firefox() {
 }
 
 clean_browser_caches() {
-  [[ "$PRUNE_BROWSERS" = "1" ]] || return
+  [[ "$PRUNE_BROWSERS" = "1" ]] || return 0
   clean_safari_webkit
   clean_chromium
   clean_firefox
@@ -454,7 +454,7 @@ extended_cleanup() {
 
 # ---------- General cache, log, and temporary-file cleanup ----------
 clean_old_cache_log_and_temp_files() {
-  [[ "$PRUNE_GENERAL_CLEANUP" = "1" ]] || return
+  [[ "$PRUNE_GENERAL_CLEANUP" = "1" ]] || return 0
 
   local age_minutes=$((DAYS_GENERAL_CLEANUP * 24 * 60))
   local user_directories=(
@@ -503,7 +503,7 @@ clean_old_cache_log_and_temp_files() {
 }
 
 optional_dev_caches() {
-  [[ "$PRUNE_NODE_PIP" = "1" ]] || return
+  [[ "$PRUNE_NODE_PIP" = "1" ]] || return 0
   if command -v npm &>/dev/null; then
     log_i "Cleaning npm cache..."
     [[ "$DRY_RUN" = "1" ]] && echo "DRY-RUN: npm cache clean --force" || npm cache clean --force || true
@@ -515,7 +515,7 @@ optional_dev_caches() {
 }
 
 optional_docker() {
-  [[ "$PRUNE_DOCKER" = "1" ]] || return
+  [[ "$PRUNE_DOCKER" = "1" ]] || return 0
   if command -v docker &>/dev/null; then
     log_i "Pruning Docker (dangling images/volumes)..."
     [[ "$DRY_RUN" = "1" ]] && echo "DRY-RUN: docker system prune -f" || docker system prune -f || true
