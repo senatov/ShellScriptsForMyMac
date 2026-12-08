@@ -10,7 +10,7 @@ readonly USER_AGENT='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit
 function print_usage {
 	print -- "Usage: ${SCRIPT_NAME} [--crop] [--start TIME] [--duration SECONDS] [--cookies-from-browser BROWSER] <URL|video-file>"
 	print -- "Downloads a video from yt-dlp-supported sites or converts a local video to compatible H.264/AAC MP4."
-	print -- "Example: ${SCRIPT_NAME} --cookies-from-browser chrome 'https://www.youtube.com/watch?v=VIDEO_ID'"
+	print -- "YouTube uses Safari cookies by default. Use --cookies-from-browser to select another browser."
 }
 
 function fail {
@@ -36,7 +36,7 @@ while (( $# )); do
 				--duration) duration="$value" ;;
 				--cookies-from-browser)
 					[[ "$value" != (http|https)://* ]] ||
-						fail "Specify a browser before the URL, e.g. --cookies-from-browser chrome 'URL'." 64
+						fail "Specify a browser before the URL, or omit --cookies-from-browser to use Safari for YouTube." 64
 					cookies_args=(--cookies-from-browser "$value") ;;
 			esac ;;
 		-h|--help) print_usage; exit 0 ;;
@@ -188,6 +188,11 @@ PYTHON
 function download_with_ytdlp {
 	print -- "🌐 Downloading with yt-dlp: $input_url"
 
+	if [[ "${input_url#*://}" == (youtube.com|*.youtube.com|youtu.be)/* ]] &&
+		(( ${#cookies_args} == 0 )); then
+		cookies_args=(--cookies-from-browser safari)
+	fi
+
 	yt-dlp \
 		--no-playlist \
 		--no-mtime \
@@ -206,16 +211,7 @@ if [[ "$input_url" == (http|https)://* || "$input_url" == x.com/* || "$input_url
 		readonly source_file="${temporary_dir}/source.mkv"
 		download_livejournal "$source_file"
 	else
-		if download_with_ytdlp; then
-			:
-		else
-			download_status=$?
-			if [[ "${input_url#*://}" == (youtube.com|www.youtube.com|m.youtube.com|youtu.be)/* ]] &&
-				(( ${#cookies_args} == 0 )); then
-				print -u2 -- "If YouTube reports HTTP 429 or asks you to sign in, open the video in your browser and retry with --cookies-from-browser BROWSER."
-			fi
-			exit "$download_status"
-		fi
+		download_with_ytdlp
 		downloaded_files=("${temporary_dir}"/source.*(N))
 		(( ${#downloaded_files} == 1 )) || fail "Expected one downloaded file, found ${#downloaded_files}." 65
 		readonly source_file="${downloaded_files[1]}"

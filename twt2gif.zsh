@@ -7,6 +7,7 @@ set -o pipefail
 function usage {
   print -u2 -- "Usage: ${0:t} <URL|video-file> [--crop] [--start TIME] [--duration SECONDS] [--cookies-from-browser BROWSER] [--max-size MB]"
   print -u2 -- "Uses gifski when installed, otherwise FFmpeg's palette encoder."
+  print -u2 -- "YouTube uses Safari cookies by default. Use --cookies-from-browser to select another browser."
 }
 function fail { print -u2 -- "❌ $1"; exit "${2:-1}"; }
 function file_size { stat -f%z "$1" 2>/dev/null || wc -c < "$1"; }
@@ -54,6 +55,9 @@ trap cleanup EXIT INT TERM HUP
 source="$input"
 if $is_url; then
   print -- "📥 Downloading video..."
+  if [[ "${input#*://}" == (youtube.com|*.youtube.com|youtu.be)/* ]] && (( ${#cookies} == 0 )); then
+    cookies=(--cookies-from-browser safari)
+  fi
   yt-dlp --no-playlist --no-mtime --merge-output-format mp4 "${cookies[@]}" -o "$tmp/source.%(ext)s" "$input"
   files=("$tmp"/source.*(N))
   (( ${#files} == 1 )) || fail "Expected one downloaded video, found ${#files}." 65
