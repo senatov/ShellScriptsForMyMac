@@ -22,7 +22,6 @@ DAYS_TRASH=3
 DAYS_LOGS_SYS=3
 DAYS_XCODE_ARCHIVES=21
 DAYS_DEVICE_SUPPORT=90
-DAYS_VSCODE_WS=14
 DAYS_JB_CACHES=14
 DAYS_FIREFOX_PROFILE=7
 DAYS_GENERAL_CLEANUP=1
@@ -37,7 +36,6 @@ PRUNE_SAFARI_HISTORY="${PRUNE_SAFARI_HISTORY:-0}"   # risky, off by default
 PRUNE_NODE_PIP="${PRUNE_NODE_PIP:-0}"
 PRUNE_DOCKER="${PRUNE_DOCKER:-0}"
 PRUNE_IDE_JETBRAINS="${PRUNE_IDE_JETBRAINS:-1}"
-PRUNE_VSCODE="${PRUNE_VSCODE:-1}"
 PRUNE_XCODE_DEEP="${PRUNE_XCODE_DEEP:-1}"          # includes Previews/Docs/ModuleCache
 PRUNE_FIREFOX_EXTRAS="${PRUNE_FIREFOX_EXTRAS:-1}"  # service workers, storage caches
 PRUNE_GENERAL_CLEANUP="${PRUNE_GENERAL_CLEANUP:-1}"
@@ -216,17 +214,6 @@ cleanup_simulators() {
       xcrun simctl delete unavailable || true
     fi
   fi
-}
-
-# ---------- VS Code ----------
-cleanup_vscode() {
-  [[ "$PRUNE_VSCODE" = "1" ]] || return 0
-  local base="$HOME/Library/Application Support/Code"
-  [[ -d "$base" ]] || return 0
-  log_i "Cleaning VS Code caches/workspaces..."
-  rm_safely "$base/Cache"/**/*
-  rm_safely "$base/CachedData"/**/*
-  find_and_remove "$base/User/workspaceStorage" "$DAYS_VSCODE_WS" -mindepth 1 -maxdepth 1 -type d
 }
 
 # ---------- JetBrains / IntelliJ family ----------
@@ -537,7 +524,6 @@ main() {
   clean_user_caches
   cleanup_large_disposable_data
   clean_simulator_logs_cache
-  cleanup_vscode
   cleanup_jetbrains
   clean_browser_caches
   extended_cleanup
