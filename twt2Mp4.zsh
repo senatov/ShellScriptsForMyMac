@@ -206,7 +206,12 @@ function download_with_ytdlp {
 
 if [[ "$input_url" == (http|https)://* || "$input_url" == x.com/* || "$input_url" == twitter.com/* ]]; then
 	command -v yt-dlp >/dev/null || fail "yt-dlp is required for URL downloads." 69
-	if [[ "$input_url" == *livejournal.com* ]]; then
+	if [[ "${input_url#*://}" == (x.com|*.x.com|twitter.com|*.twitter.com)/* && ( -n "$duration" || -n "$start_time" ) ]]; then
+		print -- "📥 Resolving X video for partial download..."
+		# Prefer a single stream with audio so FFmpeg can seek both tracks together.
+		source_file="$(yt-dlp --no-playlist --user-agent "$USER_AGENT" "${cookies_args[@]}" -f 'b[protocol=https]/b/bv' --get-url "$input_url")"
+		[[ "$source_file" == (http|https)://* && "$source_file" != *$'\n'* ]] || fail "Expected one X video stream." 65
+	elif [[ "$input_url" == *livejournal.com* ]]; then
 		command -v python3 >/dev/null || fail "python3 is required for LiveJournal downloads." 69
 		readonly source_file="${temporary_dir}/source.mkv"
 		download_livejournal "$source_file"
@@ -221,7 +226,13 @@ else
 	readonly source_file="$input_url"
 fi
 
-[[ -s "$source_file" ]] || fail "The video was not downloaded." 65
+[[ "$source_file" == (http|https)://* || -s "$source_file" ]] || fail "The video was not downloaded." 65
+
+typeset -a trim_args
+trim_args=()
+[[ -z "$start_time" ]] || trim_args+=(-ss "$start_time")
+trim_args+=(-i "$source_file")
+[[ -z "$duration" ]] || trim_args+=(-t "$duration")
 
 typeset -a video_filters
 video_filters=()
@@ -233,7 +244,7 @@ if $crop_enabled; then
 	ffmpeg \
 		-hide_banner \
 		-nostdin \
-		-i "$source_file" \
+		"${trim_args[@]}" \
 		-vf 'cropdetect=limit=24/255:round=2:reset=0' \
 		-frames:v 300 \
 		-an \
@@ -258,15 +269,10 @@ fi
 
 print -- "🎞️ Encoding a compatible MP4..."
 
-typeset -a trim_args
-trim_args=()
-[[ -z "$start_time" ]] || trim_args+=(-ss "$start_time")
-trim_args+=(-i "$source_file")
-[[ -z "$duration" ]] || trim_args+=(-t "$duration")
-
 ffmpeg \
 	-hide_banner \
 	-nostdin \
+	-loglevel warning \
 	"${trim_args[@]}" \
 	-map 0:v:0 \
 	-map '0:a?' \

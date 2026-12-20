@@ -54,16 +54,23 @@ function cleanup { [[ -d "$tmp" ]] && rm -rf -- "$tmp"; }
 trap cleanup EXIT INT TERM HUP
 source="$input"
 if $is_url; then
-  print -- "📥 Downloading video..."
   if [[ "${input#*://}" == (youtube.com|*.youtube.com|youtu.be)/* ]] && (( ${#cookies} == 0 )); then
     cookies=(--cookies-from-browser safari)
   fi
-  yt-dlp --no-playlist --no-mtime --merge-output-format mp4 "${cookies[@]}" -o "$tmp/source.%(ext)s" "$input"
-  files=("$tmp"/source.*(N))
-  (( ${#files} == 1 )) || fail "Expected one downloaded video, found ${#files}." 65
-  source="${files[1]}"
+  if [[ "${input#*://}" == (x.com|*.x.com|twitter.com|*.twitter.com)/* && ( -n "$duration" || -n "$start" ) ]]; then
+    # Let FFmpeg seek and stop reading the CDN stream during preparation.
+    print -- "📥 Resolving X video for partial download..."
+    source="$(yt-dlp --no-playlist "${cookies[@]}" -f 'bv*[protocol=https]/bv*' --get-url "$input")"
+    [[ "$source" == (http|https)://* && "$source" != *$'\n'* ]] || fail "Expected one X video stream." 65
+  else
+    print -- "📥 Downloading video..."
+    yt-dlp --no-playlist --no-mtime --merge-output-format mp4 "${cookies[@]}" -o "$tmp/source.%(ext)s" "$input"
+    files=("$tmp"/source.*(N))
+    (( ${#files} == 1 )) || fail "Expected one downloaded video, found ${#files}." 65
+    source="${files[1]}"
+  fi
 fi
-[[ -s "$source" ]] || fail "Input video is empty or unavailable." 65
+[[ "$source" == (http|https)://* || -s "$source" ]] || fail "Input video is empty or unavailable." 65
 
 work="$source"
 filters=()
@@ -74,13 +81,13 @@ if [[ -n "$start" || -n "$duration" || "$crop" == true ]]; then
   [[ -n "$duration" ]] && args+=(-t "$duration")
   if $crop; then
     crop_log="$tmp/crop.log"
-    ffmpeg -hide_banner -nostdin -i "$source" -vf 'cropdetect=limit=24/255:round=2:reset=0' -frames:v 300 -an -f null - 2>"$crop_log" || true
-    crop_filter="$(grep -Eo 'crop=[0-9]+:[0-9]+:[0-9]+:[0-9]+' "$crop_log" | sort | uniq -c | sort -nr | awk 'NR==1 {print $2}')"
+    ffmpeg -hide_banner -nostdin "${args[@]}" -vf 'cropdetect=limit=24/255:round=2:reset=0' -frames:v 300 -an -f null - 2>"$crop_log" || true
+    crop_filter="$(grep -Eo 'crop=[0-9]+:[0-9]+:[0-9]+:[0-9]+' "$crop_log" | sort | uniq -c | sort -nr | awk 'NR==1 {print $2}' || true)"
     [[ -n "$crop_filter" ]] && filters+=("$crop_filter")
   fi
   encode_filters=()
   (( ${#filters} )) && encode_filters=(-vf "${(j:,:)filters}")
-  ffmpeg -hide_banner -nostdin -y "${args[@]}" "${encode_filters[@]}" -an -c:v libx264 -preset veryfast -crf 18 "$tmp/prepared.mp4"
+  ffmpeg -hide_banner -loglevel warning -nostdin -y "${args[@]}" "${encode_filters[@]}" -an -c:v libx264 -preset veryfast -crf 18 "$tmp/prepared.mp4"
   work="$tmp/prepared.mp4"
 fi
 
