@@ -7,19 +7,20 @@ mkdir -p "$TRASH"
 echo "\n📦 Перемещение следов 'kasper' в $TRASH\n"
 
 # Поиск и обработка всех путей, где есть 'kasper'
-sudo find / -iname '*kpm*' -print0 2>/dev/null | while IFS= read -r -d '' path; do
-    echo "\n🔎 Найдено: \"$path\""
-    read "answer?Переместить в корзину? (y/n): "
+[[ -t 0 ]] || { print -u2 "Interactive terminal required"; exit 1; }
+sudo find / -ipath "$TRASH" -prune -o -iname '*kpm*' -print0 2>/dev/null | while IFS= read -r -d '' candidate; do
+    echo "\n🔎 Найдено: \"$candidate\""
+    read "answer?Переместить в корзину? (y/n): " </dev/tty || exit 1
 
     if [[ "$answer" == "y" ]]; then
-        dest="$TRASH${path}"
+        dest="$TRASH${candidate}"
         dest_dir=$(dirname "$dest")
 
         echo "📁 Создаю структуру: \"$dest_dir\""
-        sudo mkdir -p "$dest_dir"
+        sudo mkdir -p "$dest_dir" || exit 1
 
         echo "🚚 Перемещаю → \"$dest\""
-        sudo mv "$path" "$dest"
+        sudo mv -n "$candidate" "$dest" || exit 1
     else
         echo "⏭ Пропущено"
     fi

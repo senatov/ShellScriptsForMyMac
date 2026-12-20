@@ -1,44 +1,23 @@
-#!/bin/zsh
-
-# Проверка, установлен ли exiftool
-if ! command -v exiftool &>/dev/null; then
-    echo "ExifTool не установлен. Установите его через 'brew install exiftool'."
-    exit 1
+#!/bin/zsh -f
+set -eu
+preview=false
+[[ "${1:-}" == --dry-run ]] && { preview=true; shift; }
+template="${1-2007.09.DR.Boris}"
+if (( $# > 1 )) || [[ -z "$template" || "$template" == -* || "$template" == */* ]]; then
+    print -u2 "Usage: ${0:t} [--dry-run] [prefix]"
+    exit 64
 fi
-
-# Устанавливаем шаблон для имени
-template="2007.09.DR.Boris"
 counter=1
-
-# Переходим в текущую директорию
-cd "$(pwd)"
-
-# Перебираем все файлы в текущей директории
-for file in *; do
-    # Пропускаем каталоги
-    if [[ -d "$file" ]]; then
+for file in ./*(N.); do
+    suffix=''
+    [[ -n "${file:e}" ]] && suffix=".${file:e}"
+    printf -v dest './%s-%03d%s' "$template" "$counter" "$suffix"
+    ((counter++))
+    [[ "$file" == "$dest" ]] && continue
+    if [[ -e "$dest" || -L "$dest" ]]; then
+        print -u2 -r -- "Skipping existing destination: $dest"
         continue
     fi
-
-    # Извлекаем дату создания файла
-    date_created=$(exiftool -s -s -s -CreateDate "$file" 2>/dev/null | tr ':' '-')
-
-    # Если данные недоступны, используем дату изменения файла
-    if [[ -z "$date_created" ]]; then
-        date_created=$(date -r "$file" +"%Y-%m-%d")
-    fi
-
-    # Извлекаем расширение файла
-    extension="${file##*.}"
-
-    # Формируем новое имя файла
-    new_name=$(printf "%s-%03d.%s" "$template" "$counter" "$extension")
-
-    # Переименовываем файл
-    mv -v "$file" "$new_name"
-
-    # Увеличиваем счётчик
-    ((counter++))
+    print -r -- "$file -> $dest"
+    $preview || mv -n -- "$file" "$dest"
 done
-
-echo "Все файлы успешно переименованы!"

@@ -1,18 +1,15 @@
-#!/bin/zsh
-
-# Скрипт для переименования файлов: удаление "- Kopie" из имени
-# Если файл без "- Kopie" уже существует, он будет перезаписан.
-
-# Поиск всех файлов с именем, содержащим "- Kopie"
-find . -type f -name "*- Kopie.*" | while read file; do
-  # Генерация нового имени, удаляя "- Kopie"
-  new_name=$(echo "$file" | sed 's/- Kopie//')
-
-  # Переименование файла, с перезаписью при необходимости
-  mv -f "$file" "$new_name"
-
-  # Логирование процесса в консоль
-  echo "Renamed: $file -> $new_name"
+#!/bin/zsh -f
+set -eo pipefail
+preview=false
+[[ "${1:-}" == --dry-run ]] && { preview=true; shift; }
+(( $# == 0 )) || { print -u2 "Usage: ${0:t} [--dry-run]"; exit 64; }
+find . -type f -name '*- Kopie.*' -print0 | while IFS= read -r -d '' file; do
+  name=${file:t}
+  dest="${file:h}/${name/- Kopie./.}"
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    print -u2 -r -- "Skipping existing destination: $dest"
+    continue
+  fi
+  print -r -- "$file -> $dest"
+  $preview || mv -n -- "$file" "$dest"
 done
-
-echo "Переименование завершено!"

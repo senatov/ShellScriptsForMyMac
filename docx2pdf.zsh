@@ -2,7 +2,7 @@
 
 # Путь к LibreOffice
 LIBREOFFICE_PATH="/Applications/LibreOffice.app/Contents/MacOS/soffice"
-TEMP_DIR="/private/tmp"
+
 TEMPLATE_PATH="./avenir.ott"
 
 # Проверка зависимостей: LibreOffice, qpdf и exiftool
@@ -60,14 +60,14 @@ convert_docx_to_pdf() {
     echo "ODT успешно создан: $TEMP_ODT"
 
     echo "Применение шаблона и конвертация в PDF..."
-    "$LIBREOFFICE_PATH" --headless --convert-to pdf:writer_pdf_Export --outdir "$(dirname "$OUTPUT_FILE")" "$TEMP_ODT" || {
+    "$LIBREOFFICE_PATH" --headless --convert-to pdf:writer_pdf_Export --outdir "$TEMP_DIR" "$TEMP_ODT" || {
         echo "Ошибка: LibreOffice не смог конвертировать $TEMP_ODT в PDF."
         exit 1
     }
 
-    FINAL_PDF="$(dirname "$OUTPUT_FILE")/$(basename "${INPUT_FILE%.docx}.pdf")"
+    FINAL_PDF="$TEMP_DIR/$(basename "${INPUT_FILE%.docx}.pdf")"
     if [ -f "$FINAL_PDF" ]; then
-        mv "$FINAL_PDF" "$OUTPUT_FILE"
+        mv "$FINAL_PDF" "$OUTPUT_FILE" || exit 1
         echo "PDF успешно создан: $OUTPUT_FILE"
     else
         echo "Ошибка: PDF файл не найден."
@@ -109,11 +109,13 @@ INPUT_FILE=$1
 OUTPUT_FILE=$2
 
 check_dependencies
+TEMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/docx2pdf.XXXXXX") || exit 1
+trap 'rm -rf -- "$TEMP_DIR"' EXIT
 
 convert_docx_to_pdf "$INPUT_FILE" "$OUTPUT_FILE"
 
 echo "Шаг 1 завершён: PDF создан."
 
-update_metadata_with_exiftool "$OUTPUT_FILE"
+update_metadata_with_exiftool "$OUTPUT_FILE" || exit 1
 
 echo "Шаг 2 завершён: PDF с метаданными готов. Файл: $OUTPUT_FILE"

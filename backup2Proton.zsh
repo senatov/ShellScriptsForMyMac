@@ -7,7 +7,7 @@ TIMESTAMP=$(/bin/date "+%Y-%m-%d_%H-%M-%S")
 LOG_FILE="$DEST_DIR/backup_log_$TIMESTAMP.txt"
 
 # Create destination folder if it doesn't exist
-mkdir -p "$DEST_DIR"
+mkdir -p "$DEST_DIR" || exit 1
 
 # Logging header
 echo "[INFO] Starting Time Machine copy at $TIMESTAMP" >> "$LOG_FILE"
@@ -30,15 +30,21 @@ INCLUDE_PATHS=(
 )
 
 # Rsync each path
-for path in $INCLUDE_PATHS; do
-  if [[ -d "$path" ]]; then
-    echo "[INFO] Copying: $path" >> "$LOG_FILE"
-    rsync -aHAX --progress "$path" "$DEST_DIR" >> "$LOG_FILE" 2>&1
+failed=0
+for source_dir in "${INCLUDE_PATHS[@]}"; do
+  if [[ -d "$source_dir" ]]; then
+    echo "[INFO] Copying: $source_dir" >> "$LOG_FILE"
+    rsync -aHAX --progress "$source_dir" "$DEST_DIR" >> "$LOG_FILE" 2>&1 || failed=1
   else
-    echo "[WARNING] Path not found: $path" >> "$LOG_FILE"
+    failed=1
+    echo "[WARNING] Path not found: $source_dir" >> "$LOG_FILE"
   fi
 done
 
-# Final log
+if (( failed )); then
+  echo "[ERROR] Backup incomplete" >> "$LOG_FILE"
+  print -u2 "Backup incomplete. See $LOG_FILE"
+  exit 1
+fi
 END_TIME=$(/bin/date "+%Y-%m-%d %H:%M:%S")
 echo "[SUCCESS] Backup completed at $END_TIME" >> "$LOG_FILE"
