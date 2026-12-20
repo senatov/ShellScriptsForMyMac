@@ -14,7 +14,7 @@ setopt extendedglob null_glob
 
 # ---------- Retention windows (days) ----------
 DAYS_DERIVED_DATA=3
-DAYS_BREW_CACHE=0
+PRUNE_TRASH="${PRUNE_TRASH:-0}"
 DAYS_USER_CACHES=2
 DAYS_TMP_FOLDERS=3
 DAYS_SIMULATOR_DATA=10
@@ -134,13 +134,6 @@ update_brew() {
   fi
   "$BREW_BIN" autoremove || true
   "$BREW_BIN" cleanup --prune="$DAYS_USER_CACHES" || true
-  if [[ "$DAYS_BREW_CACHE" -eq 0 ]]; then
-    local cache="$("$BREW_BIN" --cache 2>/dev/null || echo "")"
-    if [[ -n "$cache" && -e "$cache" && ${cache:A} != "${HOME:A}/Library/Caches" && ${cache:A} != "${HOME:A}/Library/Caches/"* ]]; then
-      log_i "Wiping Homebrew cache: $cache"
-      rm_safely "$cache"/*
-    fi
-  fi
 }
 
 # ---------- Xcode / Developer ----------
@@ -246,6 +239,7 @@ cleanup_jetbrains() {
 # ---------- System / user temp & caches ----------
 clean_temp_folders() {
   log_i "Pruning temporary system folders (> ${DAYS_TMP_FOLDERS}d)..."
+  [[ "$DRY_RUN" != 1 ]] || { log_i "DRY-RUN: skip privileged temp cleanup"; return 0; }
   sudo find /var/folders -mindepth 1 -type d -mtime +$DAYS_TMP_FOLDERS -empty -print -exec rmdir {} \; 2>/dev/null || true
 }
 
@@ -326,6 +320,7 @@ cleanup_large_disposable_data() {
     clear_directory_contents "$cache_dir"
   done
 
+  [[ "$PRUNE_TRASH" = 1 ]] || return 0
   log_i "Emptying the current user's Trash: $HOME/.Trash"
   clear_directory_contents "$HOME/.Trash"
 }
@@ -414,8 +409,8 @@ clean_browser_caches() {
 
 # ---------- Extended cleanup ----------
 extended_cleanup() {
-  log_i "Extended cleanup: Trash, crash logs, and legacy reports"
-  find_and_remove "$HOME/.Trash" "$DAYS_TRASH" -mindepth 1
+  log_i "Extended cleanup: crash logs and legacy reports"
+  [[ "$PRUNE_TRASH" = 1 ]] && find_and_remove "$HOME/.Trash" "$DAYS_TRASH" -mindepth 1
 
   local USER_LOGS=(
     "$HOME/Library/Logs/DiagnosticReports"
@@ -429,11 +424,7 @@ extended_cleanup() {
 
   for dir in "/Library/Logs/DiagnosticReports" "/Library/Application Support/CrashReporter"; do
     [[ -d "$dir" ]] || continue
-    if [[ "$DRY_RUN" = "1" ]]; then
-      sudo find "$dir" -mindepth 1 -mtime "+$DAYS_LOGS_SYS" -print 2>/dev/null | while read -r item; do
-        echo "DRY-RUN: sudo rm -rf \"$item\""
-      done
-    else
+    if [[ "$DRY_RUN" != "1" ]]; then
       sudo find "$dir" -mindepth 1 -mtime "+$DAYS_LOGS_SYS" -print -delete 2>/dev/null || true
     fi
   done
@@ -475,14 +466,7 @@ clean_old_cache_log_and_temp_files() {
   for dir in "${system_directories[@]}"; do
     [[ -d "$dir" ]] || continue
     log_i "Pruning files older than ${DAYS_GENERAL_CLEANUP}d: $dir"
-    if [[ "$DRY_RUN" = "1" ]]; then
-      sudo find "$dir" -xdev -mindepth 1 -type f -mmin "+$age_minutes" -print 2>/dev/null | while read -r item; do
-        echo "DRY-RUN: sudo rm -f \"$item\""
-      done
-      sudo find "$dir" -xdev -depth -mindepth 1 -type d -empty -mmin "+$age_minutes" -print 2>/dev/null | while read -r item; do
-        echo "DRY-RUN: sudo rmdir \"$item\""
-      done
-    else
+    if [[ "$DRY_RUN" != "1" ]]; then
       sudo find "$dir" -xdev -mindepth 1 -type f -mmin "+$age_minutes" -print -delete 2>/dev/null || true
       sudo find "$dir" -xdev -depth -mindepth 1 -type d -empty -mmin "+$age_minutes" -print -delete 2>/dev/null || true
     fi
@@ -511,8 +495,11 @@ optional_docker() {
 
 # ---------- Main ----------
 main() {
-  log_i "Please enter your password to proceed with maintenance tasks (if required)."
-  prompt_sudo
+  if [[ "$DRY_RUN" = 1 ]]; then
+    log_i "Dry run. Privileged scans skipped."
+  else
+    prompt_sudo
+  fi
 
   update_brew
   cleanup_derived_data
@@ -535,4 +522,10 @@ main() {
   log_i "Maintenance tasks completed."
 }
 
+case "${1:-}" in
+  -n|--dry-run) DRY_RUN=1; shift ;;
+  -h|--help) print "Usage: ${0:t} [--dry-run] (set PRUNE_TRASH=1 to include Trash)"; exit 0 ;;
+esac
+(( $# == 0 )) || { print -u2 "Unknown argument: $1"; exit 64; }
+[[ "$DRY_RUN" == [01] ]] || { print -u2 "DRY_RUN must be 0 or 1"; exit 64; }
 main "$@"

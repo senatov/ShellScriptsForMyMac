@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/bin/zsh -f
 # Safe macOS home and developer cleanup.
 # Targets macOS 26 and never runs the whole script as root.
 
@@ -9,6 +9,11 @@ SCRIPT_NAME="${0:t}"
 DRY_RUN=false
 ASSUME_YES=false
 CLEAN_TRASH=false
+CLEAN_ARCHIVES=false
+REPORT_SIZE=false
+TOTAL_KIB=0
+typeset -A CATEGORY_KIB
+CATEGORY=""
 CLEAN_LOGS=false
 CLEAN_CORES=false
 CLEAN_DEVELOPER=false
@@ -37,31 +42,34 @@ Safe default cleanup:
 Options:
   -n, --dry-run          Show actions without deleting anything
   -y, --yes              Do not ask for confirmation
+      --size             Estimate selected local disk usage with du
+      --archives         Remove old Xcode archives (may contain unique dSYMs)
       --trash            Empty this user's Trash, including mounted volumes
       --logs             Remove user log files older than --log-days
       --cores            Remove system core dumps, requesting sudo if needed
-      --developer        Remove stale Xcode DerivedData and archives
+      --developer        Remove stale DerivedData and documentation cache
       --package-caches   Prune Homebrew, npm, pnpm, and Gradle caches
       --browser-caches   Remove browser cache files, never passwords/bookmarks
       --simulators       Delete only simulators unavailable to current Xcode
-      --docker           Prune Docker objects unused for at least 30 days
+      --docker           Run docker system prune with until=720h
       --privacy          Clear shell/Chrome history and browser login sessions
-      --all-safe         Enable all options except --privacy and --docker
+      --all-safe         Enable logs, developer, package and browser caches
       --developer-days N Age for DerivedData cleanup (default: 14)
       --archive-days N   Age for Xcode archives (default: 90)
       --log-days N       Age for logs and crash reports (default: 30)
-      --cache-days N     Age for package caches (default: 30)
+      --cache-days N     Age for Brew, Gradle and Xcode docs (default: 30)
   -h, --help             Show this help
 
 Examples:
   ./cleanUp.zsh --dry-run --all-safe
   ./cleanUp.zsh --developer --package-caches
-  ./cleanUp.zsh --privacy --yes
+  ./cleanUp.zsh --dry-run --archives
 EOF
 }
 
 # MARK: - Output
 section() {
+    CATEGORY="$1"
     print
     print -r -- "── $1"
 }
@@ -88,6 +96,8 @@ while (( $# > 0 )); do
     case "$1" in
         -n|--dry-run) DRY_RUN=true ;;
         -y|--yes) ASSUME_YES=true ;;
+        --size) REPORT_SIZE=true ;;
+        --archives) CLEAN_ARCHIVES=true ;;
         --trash) CLEAN_TRASH=true ;;
         --logs) CLEAN_LOGS=true ;;
         --cores) CLEAN_CORES=true ;;
@@ -98,13 +108,10 @@ while (( $# > 0 )); do
         --docker) CLEAN_DOCKER=true ;;
         --simulators) CLEAN_SIMULATORS=true ;;
         --all-safe)
-            CLEAN_TRASH=true
             CLEAN_LOGS=true
-            CLEAN_CORES=true
             CLEAN_DEVELOPER=true
             CLEAN_PACKAGES=true
             CLEAN_BROWSER_CACHES=true
-            CLEAN_SIMULATORS=true
             ;;
         --developer-days)
             require_days "$1" "${2:-}"
@@ -149,10 +156,17 @@ if [[ -z "${HOME:-}" || "$HOME" == "/" || ! -d "$HOME" ]]; then
     exit 1
 fi
 HOME_ROOT="${HOME:A}"
+if [[ "$HOME" != /* || "$HOME_ROOT" == / || ! -O "$HOME_ROOT" ]]; then
+    print -u2 -r -- "Expected an absolute home directory owned by the current user."
+    exit 1
+fi
+HOME="$HOME_ROOT"
 if (( EUID == 0 )); then
     print -u2 -r -- "Do not run this script with sudo. It requests elevation only when needed."
     exit 1
 fi
+$CLEAN_ARCHIVES && warn "Archives may contain irreplaceable release builds and debug symbols."
+$CLEAN_TRASH && warn "Trash includes mounted volumes."
 if $CLEAN_PRIVACY; then
     warn "--privacy closes no applications and removes login/session state."
 fi
@@ -168,7 +182,9 @@ fi
 
 # MARK: - Removal Helpers
 is_allowed_path() {
-    local target="${1:A}"
+    # Never follow a redirected parent, even when it points back inside HOME.
+    local target="$1"
+    [[ "${target:h:A}" == "${target:h}" ]] || return 1
     [[ "$target" == "$HOME_ROOT"/* || "$target" == /cores/core.* || "$target" == /Volumes/*/.Trashes/"$UID"/* ]]
 }
 
@@ -177,12 +193,22 @@ remove_path() {
     local label="${2:-${target:t}}"
     [[ -e "$target" || -L "$target" ]] || return 0
     if ! is_allowed_path "$target"; then
-        warn "Blocked path outside allowed cleanup roots: $target"
+        warn "Blocked redirected or out-of-scope path: $target"
         ((SKIPPED++))
         return 1
     fi
+    if $REPORT_SIZE; then
+        local usage_line
+        if usage_line=$(du -sk "$target"); then
+            local kib="${usage_line%%[[:space:]]*}"
+            (( TOTAL_KIB += kib ))
+            (( CATEGORY_KIB[$CATEGORY] += kib ))
+        else
+            warn "Size unavailable for $target"
+        fi
+    fi
     if $DRY_RUN; then
-        print -r -- "   [dry-run] remove $label"
+        print -r -- "   [dry-run] remove $label — ${(q+)target}"
         ((REMOVED++))
         return 0
     fi
@@ -201,9 +227,10 @@ remove_old_files() {
     local label="$3"
     [[ -d "$root" ]] || return 0
     local target
-    while IFS= read -r -d '' target; do
+    find "$root" -type f -mtime +"$days" -print0 | while IFS= read -r -d '' target; do
         remove_path "$target" "$label: ${target:t}"
-    done < <(find "$root" -type f -mtime +"$days" -print0 2>/dev/null)
+    done
+    (( pipestatus[1] == 0 )) || { warn "Incomplete scan of $root"; ((FAILED++)); }
 }
 
 remove_old_directories() {
@@ -213,10 +240,21 @@ remove_old_directories() {
     local name_pattern="$4"
     local label="$5"
     [[ -d "$root" ]] || return 0
-    local target
+    local target recent
+    find "$root" -mindepth 1 -maxdepth "$depth" -type d -name "$name_pattern" -mtime +"$days" -print0 |
     while IFS= read -r -d '' target; do
-        remove_path "$target" "$label: ${target:t}"
-    done < <(find "$root" -mindepth 1 -maxdepth "$depth" -type d -name "$name_pattern" -mtime +"$days" -print0 2>/dev/null)
+        # A build can update existing nested files without touching the root mtime.
+        if ! recent=$(find "$target" ! -mtime +"$days" -print -quit); then
+            warn "Cannot verify age of $target"
+            ((FAILED++))
+        elif [[ -n "$recent" ]]; then
+            info "Keeping recently changed directory: $target"
+            ((SKIPPED++))
+        else
+            remove_path "$target" "$label: ${target:t}"
+        fi
+    done
+    (( pipestatus[1] == 0 )) || { warn "Incomplete scan of $root"; ((FAILED++)); }
 }
 
 run_command() {
@@ -224,6 +262,7 @@ run_command() {
     shift
     if $DRY_RUN; then
         print -r -- "   [dry-run] $label: ${(q+)@}"
+        ((REMOVED++))
         return 0
     fi
     info "$label"
@@ -242,13 +281,15 @@ application_running() {
 
 # MARK: - Basic Home Cleanup
 section "Home metadata"
-for target in "$HOME"/.!*!.zsh_history(N) "$HOME"/._*(N) "$HOME"/.CFUserTextEncoding.*(N) "$HOME"/.*.sw[op](N); do
-    remove_path "$target"
+for target in "$HOME"/.!*!.zsh_history(N) "$HOME"/._*(N) "$HOME"/.CFUserTextEncoding.*(N); do
+    [[ -f "$target" && ! -L "$target" ]] && remove_path "$target"
 done
-remove_path "$HOME/.DS_Store"
+[[ -f "$HOME/.DS_Store" && ! -L "$HOME/.DS_Store" ]] && remove_path "$HOME/.DS_Store"
 
-section "Old crash reports"
-remove_old_files "$HOME/Library/Logs/DiagnosticReports" "$LOG_DAYS" "crash report"
+if ! $CLEAN_LOGS; then
+    section "Old crash reports"
+    remove_old_files "$HOME/Library/Logs/DiagnosticReports" "$LOG_DAYS" "crash report"
+fi
 
 if $CLEAN_LOGS; then
     section "Old user logs"
@@ -257,7 +298,7 @@ fi
 
 if $CLEAN_CORES; then
     section "Core dumps"
-    for target in /cores/core.*(N); do
+    for target in /cores/core.*(N.); do
         if [[ -w "$target" ]]; then
             remove_path "$target"
         elif $DRY_RUN; then
@@ -284,8 +325,12 @@ fi
 if $CLEAN_DEVELOPER; then
     section "Xcode developer data"
     remove_old_directories "$HOME/Library/Developer/Xcode/DerivedData" 1 "$DEVELOPER_DAYS" "*" "DerivedData"
-    remove_old_directories "$HOME/Library/Developer/Xcode/Archives" 2 "$ARCHIVE_DAYS" "*.xcarchive" "Xcode archive"
     remove_old_files "$HOME/Library/Developer/Xcode/DocumentationCache" "$CACHE_DAYS" "Xcode documentation cache"
+fi
+
+if $CLEAN_ARCHIVES; then
+    section "Xcode archives"
+    remove_old_directories "$HOME/Library/Developer/Xcode/Archives" 2 "$ARCHIVE_DAYS" "*.xcarchive" "Xcode archive"
 fi
 
 if $CLEAN_SIMULATORS; then
@@ -373,7 +418,7 @@ fi
 if $CLEAN_DOCKER; then
     section "Docker"
     if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-        run_command "Prune Docker objects unused for 30 days" docker system prune --force --filter until=720h
+        run_command "Prune Docker objects with until=720h" docker system prune --force --filter until=720h
     else
         warn "Docker is unavailable or its daemon is not running."
         ((SKIPPED++))
@@ -387,6 +432,12 @@ if $DRY_RUN; then
     print -r -- "  Dry run complete: $REMOVED item/action(s) would be cleaned"
 else
     print -r -- "  Cleanup complete: $REMOVED item/action(s)"
+fi
+if $REPORT_SIZE; then
+    for category in "${(@ok)CATEGORY_KIB}"; do
+        printf '  %-28s %10.1f MiB\n' "$category" "$(( CATEGORY_KIB[$category] / 1024.0 ))"
+    done
+    print -r -- "  Selected paths: $TOTAL_KIB KiB (estimate, excludes external commands)"
 fi
 print -r -- "  Failed: $FAILED  Skipped: $SKIPPED"
 print "═══════════════════════════════════════════"
