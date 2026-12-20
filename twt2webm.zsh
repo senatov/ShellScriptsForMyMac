@@ -57,9 +57,10 @@ TS=$(date +"%Y%m%d-%H%M%S")
 WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/twt2webm.XXXXXX") || { echo "❌ Cannot create workdir"; fc -P; exit 3; }
 RAW_MP4="$WORKDIR/raw.mp4"
 TRIMMED_MP4="$WORKDIR/trimmed.mkv"
-CROPPED_MP4="$WORKDIR/cropped.mp4"
-OUT_WEBM="${PWD}/${TS}.webm"
-[ ! -e "$OUT_WEBM" ] || { echo "❌ Output already exists: $OUT_WEBM" >&2; rm -rf "$WORKDIR"; fc -P; exit 73; }
+CROP_FILTER=""
+FINAL_WEBM="${PWD}/${TS}.webm"
+OUT_WEBM="$WORKDIR/output.webm"
+[ ! -e "$FINAL_WEBM" ] || { echo "❌ Output already exists: $FINAL_WEBM" >&2; rm -rf "$WORKDIR"; fc -P; exit 73; }
 cleanup() { [ -d "$WORKDIR" ] && rm -rf "$WORKDIR"; }
 trap cleanup EXIT INT TERM HUP
 
@@ -71,26 +72,32 @@ INPUT_FOR_ENC=""
 
 if [ $IS_URL -eq 1 ]; then
   command -v yt-dlp >/dev/null || { echo "❌ yt-dlp is required for URL downloads." >&2; exit 69; }
-  echo "📥 Downloading video from Twitter/X..."
-  yt-dlp     --no-mtime     --restrict-filenames     --merge-output-format mp4     -S "ext"     -o "$RAW_MP4"     "${COOKIES_ARGS[@]}"     --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"     "$INPUT_ARG" 2>&1 | tee "$WORKDIR/yt.log"
+  if [[ "${INPUT_ARG#*://}" == (x.com|*.x.com|twitter.com|*.twitter.com)/* && ( -n "$TRIM_START" || -n "$TRIM_DURATION" ) ]]; then
+    echo "📥 Resolving X video for partial download..."
+    INPUT_FOR_ENC=$(yt-dlp --no-playlist "${COOKIES_ARGS[@]}" -f 'b[protocol=https]/b/bv' --get-url "$INPUT_ARG") || exit 4
+    [[ "$INPUT_FOR_ENC" == (http|https)://* && "$INPUT_FOR_ENC" != *$'\n'* ]] || exit 4
+  else
+    echo "📥 Downloading video..."
+    yt-dlp --no-playlist --no-mtime     --restrict-filenames     --merge-output-format mp4     -S "ext"     -o "$RAW_MP4"     "${COOKIES_ARGS[@]}"     --user-agent "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"     "$INPUT_ARG" 2>&1 | tee "$WORKDIR/yt.log"
 
-  if [ ! -s "$RAW_MP4" ]; then
-    if grep -q "You are not authorized to view this protected tweet" "$WORKDIR/yt.log" 2>/dev/null; then
-  echo "🔐 Protected tweet. Try adding: --cookies-from-browser Safari (or Chrome/Brave/Firefox)" >&2
+    if [ ! -s "$RAW_MP4" ]; then
+      if grep -q "You are not authorized to view this protected tweet" "$WORKDIR/yt.log" 2>/dev/null; then
+        echo "🔐 Protected tweet. Try adding: --cookies-from-browser Safari (or Chrome/Brave/Firefox)" >&2
+      fi
+      echo "⚠️  Primary download didn't produce MP4. Trying explicit format selection..."
+      FMT=$(yt-dlp -F "$INPUT_ARG" "${COOKIES_ARGS[@]}" 2>/dev/null | awk '/mp4/ {print $1}' | tail -n1)
+      if [ -n "$FMT" ]; then
+        yt-dlp -f "$FMT" -o "$RAW_MP4" "${COOKIES_ARGS[@]}" "$INPUT_ARG" || true
+      fi
     fi
-    echo "⚠️  Primary download didn't produce MP4. Trying explicit format selection..."
-    FMT=$(yt-dlp -F "$INPUT_ARG" "${COOKIES_ARGS[@]}" 2>/dev/null | awk '/mp4/ {print $1}' | tail -n1)
-    if [ -n "$FMT" ]; then
-  yt-dlp -f "$FMT" -o "$RAW_MP4" "${COOKIES_ARGS[@]}" "$INPUT_ARG" || true
-    fi
-  fi
 
-  if [ ! -s "$RAW_MP4" ]; then
-    echo "❌ Could not download a playable MP4. See $WORKDIR/yt.log" >&2
-    fc -P; exit 4
+    if [ ! -s "$RAW_MP4" ]; then
+      echo "❌ Could not download a playable MP4. Check the yt-dlp output above." >&2
+      fc -P; exit 4
+    fi
+    echo "✅ Downloaded: $RAW_MP4"
+    INPUT_FOR_ENC="$RAW_MP4"
   fi
-  echo "✅ Downloaded: $RAW_MP4"
-  INPUT_FOR_ENC="$RAW_MP4"
 else
   if [ ! -f "$INPUT_ARG" ]; then
     echo "❌ File not found: $INPUT_ARG" >&2
@@ -107,9 +114,9 @@ if [[ -n "$TRIM_START" || -n "$TRIM_DURATION" ]]; then
   TRIM_ARGS+=(-i "$INPUT_FOR_ENC")
   [ -z "$TRIM_DURATION" ] || TRIM_ARGS+=(-t "$TRIM_DURATION")
   if [[ "$MUTE_AUDIO" == "yes" ]]; then
-    ffmpeg -hide_banner -loglevel error -nostdin -y "${TRIM_ARGS[@]}" -c:v libx264 -preset veryfast -crf 18 -an "$TRIMMED_MP4"
+    ffmpeg -hide_banner -loglevel error -nostdin -y "${TRIM_ARGS[@]}" -c:v libx264 -preset veryfast -crf 18 -an "$TRIMMED_MP4" || exit 5
   else
-    ffmpeg -hide_banner -loglevel error -nostdin -y "${TRIM_ARGS[@]}" -c:v libx264 -preset veryfast -crf 18 -c:a aac -b:a 128k "$TRIMMED_MP4"
+    ffmpeg -hide_banner -loglevel error -nostdin -y "${TRIM_ARGS[@]}" -c:v libx264 -preset veryfast -crf 18 -c:a aac -b:a 128k "$TRIMMED_MP4" || exit 5
   fi
   INPUT_FOR_ENC="$TRIMMED_MP4"
 fi
@@ -117,17 +124,16 @@ fi
 # === Optional crop ===
 if [[ "$CROP_ENABLED" == "yes" ]]; then
   echo "✂️  Detecting crop..."
-  CROP_FILTER=$(ffmpeg -i "$INPUT_FOR_ENC" -vf cropdetect -frames:v 120 -f null - 2>&1 |  grep -o 'crop=[^ ]*' | sort | uniq -c | sort -nr | head -n1 | awk '{print $2}')
+  CROP_FILTER=$(ffmpeg -i "$INPUT_FOR_ENC" -vf cropdetect -frames:v 120 -f null - 2>&1 |  grep -Eo 'crop=[0-9]+:[0-9]+:[0-9]+:[0-9]+' | sort | uniq -c | sort -nr | head -n1 | awk '{print $2}')
   if [ -n "$CROP_FILTER" ]; then
     echo "🔧 Applying crop: $CROP_FILTER"
-    ffmpeg -hide_banner -loglevel error -y -i "$INPUT_FOR_ENC" -vf "$CROP_FILTER" -c:v libx264 -preset fast -crf 20 -an "$CROPPED_MP4" &&   INPUT_FOR_ENC="$CROPPED_MP4"
   else
     echo "ℹ️  cropdetect produced no filter; skipping crop"
   fi
 fi
 
 # === Constraints & encode settings ===
-MAX_BYTES=20447232     # 19.5 MB
+MAX_BYTES=20447232     # 19.5 MiB
 WIDTH=720
 MIN_WIDTH=320
 FPS=30
@@ -147,14 +153,14 @@ encode_webm() {
     audio_args=(-c:a libopus -b:a "${audiok}k" -ac 2 -application audio)
   fi
 
-  ffmpeg -hide_banner -loglevel error -y -i "$in"     -vf "scale=${width}:-2:flags=lanczos,fps=${fps}"     -c:v libvpx-vp9 -b:v 0 -crf $crf -row-mt 1 -tile-columns 2 -tile-rows 1 -threads 4 -speed 2     "${audio_args[@]}"     -movflags +faststart     "$out"
+  ffmpeg -hide_banner -loglevel error -y -i "$in"     -vf "${CROP_FILTER:+${CROP_FILTER},}scale=${width}:-2:flags=lanczos,fps=${fps}"     -c:v libvpx-vp9 -b:v 0 -crf $crf -row-mt 1 -tile-columns 2 -tile-rows 1 -threads 4 -speed 2     "${audio_args[@]}"     "$out"
 }
 
 while : ; do
   AUDIO_TXT=$AUDIO_K
   [[ "$MUTE_AUDIO" == "yes" ]] && AUDIO_TXT=0
   echo "🎬 Encoding WebM (crf=$CRF, width=$WIDTH, fps=$FPS, audio=${AUDIO_TXT}kbps)..."
-  encode_webm "$INPUT_FOR_ENC" "$WIDTH" "$FPS" "$CRF" "$AUDIO_K" "$OUT_WEBM"
+  encode_webm "$INPUT_FOR_ENC" "$WIDTH" "$FPS" "$CRF" "$AUDIO_K" "$OUT_WEBM" || exit 5
   if [ ! -s "$OUT_WEBM" ]; then
     echo "❌ WebM was not created" >&2
     fc -P; exit 5
@@ -191,10 +197,7 @@ while : ; do
   break
 done
 
-# Cleanup
-rm -f "$CROPPED_MP4" "$TRIMMED_MP4" "$RAW_MP4" 2>/dev/null
-rmdir "$WORKDIR" 2>/dev/null || true
-
-echo "🎉 Done! -> $OUT_WEBM"
-
+mv -n -- "$OUT_WEBM" "$FINAL_WEBM" || exit 5
+[[ ! -e "$OUT_WEBM" ]] || { echo "Output already exists: $FINAL_WEBM" >&2; exit 73; }
+echo "🎉 Done! -> $FINAL_WEBM"
 fc -P
