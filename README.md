@@ -82,10 +82,14 @@ usage. Run `./top10.zsh --help` for the complete interface.
 ### Video conversion helpers
 
 Install FFmpeg (including ffprobe) and yt-dlp for URLs. Local inputs only
-require FFmpeg. GIF encoding uses gifski when available.
+require FFmpeg. For clips up to 30 seconds, `twt2gif.zsh` tries Supergif at 20 fps.
+It increases `--rate` from 1 to 2.5 before reducing width and frame rate.
+Longer clips and unknown durations skip Supergif because it buffers all frames.
+If an encoder is missing or fails, the script tries gifski and then FFmpeg.
 
 ```zsh
 brew install ffmpeg yt-dlp
+brew install jordanful/tap/supergif  # optional
 brew install gifski  # optional
 ```
 

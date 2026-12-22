@@ -6,7 +6,7 @@ set -o pipefail
 
 function usage {
   print -u2 -- "Usage: ${0:t} <URL|video-file> [--crop] [--start TIME] [--duration SECONDS] [--cookies-from-browser BROWSER] [--max-size MB]"
-  print -u2 -- "Uses gifski when installed, otherwise FFmpeg's palette encoder."
+  print -u2 -- "Tries Supergif for short clips (up to 30 seconds), then gifski and FFmpeg."
   print -u2 -- "YouTube uses Safari cookies by default. Use --cookies-from-browser to select another browser."
 }
 function fail { print -u2 -- "❌ $1"; exit "${2:-1}"; }
@@ -92,29 +92,56 @@ if [[ -n "$start" || -n "$duration" || "$crop" == true ]]; then
 fi
 
 # Start with dimensions and frame rate suited to the clip duration.
-seconds="$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$work" | awk '{printf "%d", $1}')"
+clip_duration="$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$work" | awk '{printf "%f", $1 + 0}')"
+seconds=${clip_duration%%.*}
 width=640; fps=18; quality=90; colors=128
 (( seconds > 12 )) && width=400
 (( seconds > 8 && seconds <= 12 )) && width=480
 (( seconds > 0 && seconds <= 5 )) && width=720
 out="$tmp/result.gif"
+# Supergif buffers the full clip and accepts only exact GIF frame delays.
+encoder=ffmpeg
+if command -v gifski >/dev/null; then encoder=gifski; fi
+fallback="$encoder"
+if (( clip_duration > 0 && clip_duration <= 30 )) && command -v supergif >/dev/null; then
+  encoder=supergif
+  fps=20
+  rate=1
+fi
 while true; do
   rm -f "$out"
-  if command -v gifski >/dev/null 2>&1; then
+  if [[ "$encoder" == supergif ]]; then
+    print -- "🎨 Encoding GIF with Supergif (width=$width, fps=$fps, rate=$rate)..."
+    if ! supergif --width "$width" --fps "$fps" --rate "$rate" "$work" "$out" || [[ ! -s "$out" ]]; then
+      print -u2 -- "Supergif failed, retrying with $fallback."
+      encoder="$fallback"
+      fps=18
+      continue
+    fi
+  elif [[ "$encoder" == gifski ]]; then
     print -- "🎨 Encoding GIF with gifski (width=$width, fps=$fps, quality=$quality)..."
-    gifski --quiet --output "$out" --width "$width" --fps "$fps" --quality "$quality" "$work"
+    if ! gifski --quiet --output "$out" --width "$width" --fps "$fps" --quality "$quality" "$work" || [[ ! -s "$out" ]]; then
+      print -u2 -- "gifski failed, retrying with FFmpeg."
+      encoder=ffmpeg
+      continue
+    fi
   else
     print -- "🎨 Encoding GIF with FFmpeg (width=$width, fps=$fps)..."
-    ffmpeg -hide_banner -loglevel error -nostdin -y -i "$work" -filter_complex "[0:v]fps=$fps,scale=$width:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=$colors[p];[b][p]paletteuse=dither=sierra2_4a" -loop 0 "$out"
+    ffmpeg -hide_banner -loglevel error -nostdin -y -i "$work" -filter_complex "[0:v]fps=$fps,scale=$width:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=${colors}[p];[b][p]paletteuse=dither=sierra2_4a" -loop 0 "$out"
   fi
   [[ -s "$out" ]] || fail "GIF encoding failed." 5
   bytes="$(file_size "$out")"
   print -- "📦 GIF size: $bytes bytes (limit: $max_bytes)"
   (( bytes <= max_bytes )) && break
-  if (( width > 180 )); then width=$(( width * 9 / 10 )); (( width < 180 )) && width=180
+  if [[ "$encoder" == supergif && "$rate" == 1 ]]; then rate=2.5
+  elif (( width > 180 )); then width=$(( width * 9 / 10 )); (( width < 180 )) && width=180
+  elif [[ "$encoder" == supergif && "$fps" == 20 ]]; then fps=10
+  elif [[ "$encoder" == supergif ]]; then
+    encoder="$fallback"
+    fps=10
   elif (( fps > 8 )); then fps=$(( fps - 2 ))
-  elif command -v gifski >/dev/null 2>&1 && (( quality > 50 )); then quality=$(( quality - 10 ))
-  elif ! command -v gifski >/dev/null 2>&1 && (( colors > 32 )); then colors=$(( colors - 16 ))
+  elif [[ "$encoder" == gifski ]] && (( quality > 50 )); then quality=$(( quality - 10 ))
+  elif [[ "$encoder" == ffmpeg ]] && (( colors > 32 )); then colors=$(( colors - 16 ))
   else fail "Could not encode a GIF within the ${max_bytes}-byte size limit; no oversized output was saved." 5
   fi
 done
